@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Squad To-Do Race</title>
+<style>
+:root{--bg:#f6f5fb;--card:#fff;--text:#1d1b2e;--mute:#6b6880;--line:#e4e1f0;--acc:#6c4cf1;--acc2:#fff;--gold:#f5b301;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#15131f;--card:#201d30;--text:#f0eefb;--mute:#a09cbb;--line:#33304a;--acc:#8b73ff;--acc2:#15131f;--gold:#ffc83d;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:0}h2{font-size:1.05rem;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+input,select,button{font:inherit;color:var(--text)}
+input,select{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+button{user-select:none;background:var(--acc);color:var(--acc2);border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--mute);border:1px solid var(--line)}
+button.sm{padding:6px 10px;font-size:.85rem}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.col{display:grid;gap:10px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px}
+.mute{color:var(--mute);font-size:.88rem}
+.banner{background:linear-gradient(135deg,var(--acc),#c04cf1);color:#fff;border-radius:14px;padding:16px;margin-bottom:14px}
+.banner .m{color:#ffffffcc;font-size:.88rem}
+.lb,.task{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.lb:last-child,.task:last-child{border:0}
+.done .t{text-decoration:line-through;color:var(--mute)}
+.pts{color:var(--gold);font-weight:700}
+.err{color:#d6336c;font-size:.9rem;min-height:1.2em}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script src="config.js"></script>
+<script>
+var API = String(window.API_URL || '').replace(/\/$/, '');
+var $ = function (id) { return document.getElementById(id); };
+var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+var token = localStorage.getItem('sq-token') || '', poll = null, tick = null, left = 0;
+
+async function api(path, method, body) {
+  var r = await fetch(API + path, {
+    method: method || 'GET',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  var d = await r.json().catch(function () { return {}; });
+  if (r.status === 401 && token) { logout(d.error || 'Please log in again.'); throw new Error('auth'); }
+  if (!r.ok) throw new Error(d.error || 'Something went wrong');
+  return d;
+}
+
+function showLogin(msg) {
+  clearInterval(poll); clearInterval(tick);
+  $('app').innerHTML = '<div class="card" style="margin-top:8vh"><h1>🏁 Squad To-Do Race</h1>' +
+    '<p class="mute">Log in with your name and a 4-digit PIN. New here? The same form creates your account.</p>' +
+    '<div class="col"><input id="nm" placeholder="Your name" maxlength="20" autocomplete="off">' +
+    '<input id="pin" placeholder="4-digit PIN" inputmode="numeric" maxlength="4" type="password">' +
+    '<button id="go">Log in / Join</button><div class="err" id="er">' + esc(msg || '') + '</div></div></div>';
+  $('go').onclick = login;
+  $('pin').onkeydown = function (e) { if (e.key === 'Enter') login(); };
+}
+async function login() {
+  try {
+    var d = await api('/api/login', 'POST', { name: $('nm').value, pin: $('pin').value });
+    token = d.token; localStorage.setItem('sq-token', token); showApp();
+  } catch (e) { $('er').textContent = e.message; }
+}
+function logout(msg) { token = ''; localStorage.removeItem('sq-token'); showLogin(typeof msg === 'string' ? msg : ''); }
+
+function showApp() {
+  $('app').innerHTML =
+    '<div class="top"><div><h1>🏁 Squad To-Do Race</h1><div class="mute" id="hi"></div></div><button class="ghost sm" id="lo">Log out</button></div>' +
+    '<div class="err" id="gerr"></div><div id="banner"></div>' +
+    '<div class="card"><h2>Add a shared task</h2><div class="row"><input id="nt" placeholder="e.g. Write the introduction" maxlength="120" style="flex:1 1 200px">' +
+    '<select id="pt" style="width:auto"><option value="5">Easy · 5</option><option value="10" selected>Medium · 10</option><option value="20">Hard · 20</option></select>' +
+    '<button id="ad">Add</button></div></div>' +
+    '<div class="card"><h2 id="th">Team to-do</h2><div id="todo"></div></div>' +
+    '<div class="card"><h2>Today’s leaderboard</h2><div id="board"></div></div>' +
+    '<div class="card"><h2 id="fh">Friends</h2><div id="flist"></div>' +
+    '<div class="row" style="margin-top:10px"><input id="fn" placeholder="Friend name" maxlength="20" style="flex:1 1 140px">' +
+    '<input id="fp" placeholder="4-digit PIN" inputmode="numeric" maxlength="4" style="flex:1 1 100px"><button id="af">Add friend</button></div></div>' +
+    '<div class="card"><h2>Completed today</h2><div id="done"></div></div>';
+  $('lo').onclick = function () { logout(''); };
+  $('ad').onclick = addTask;
+  $('nt').onkeydown = function (e) { if (e.key === 'Enter') addTask(); };
+  $('af').onclick = addFriend;
+  load();
+  clearInterval(poll); poll = setInterval(load, 4000);
+  clearInterval(tick); tick = setInterval(function () { if (left > 0) { left--; drawTime(); } }, 1000);
+}
+
+function drawTime() {
+  var el = $('tl'); if (!el) return;
+  el.textContent = Math.floor(left / 3600) + 'h ' + Math.floor(left % 3600 / 60) + 'm';
+}
+function setErr(m) { var e = $('gerr'); if (e) e.textContent = m || ''; }
+
+async function load() {
+  try {
+    var s = await api('/api/state');
+    left = s.secondsLeft;
+    $('hi').textContent = 'Hi ' + s.me + '! Finish tasks, earn points, win the day.';
+    var open = s.tasks.filter(function (t) { return !t.done; });
+    var done = s.tasks.filter(function (t) { return t.done; });
+    var lead = s.leaderboard[0], tie = s.leaderboard[1] && lead.pts > 0 && lead.pts === s.leaderboard[1].pts;
+    $('banner').innerHTML = '<div class="banner"><div class="m">Today’s winner is decided in <span id="tl"></span></div>' +
+      '<div>' + (lead && lead.pts > 0 ? '👑 <b>' + esc(lead.name) + '</b> is leading with <b>' + lead.pts + '</b> pts' + (tie ? ' (tied!)' : '') : 'No points yet. Be the first to finish a task!') + '</div>' +
+      '<div class="m" style="margin-top:6px">' + (s.yesterday ? 'Yesterday’s winner: ' + esc(s.yesterday.name) + ' (' + s.yesterday.pts + ' pts)' : 'No winner from yesterday yet') + '</div></div>';
+    drawTime();
+    $('th').textContent = 'Team to-do (' + open.length + ')';
+    $('todo').innerHTML = open.length ? open.map(function (t) {
+      return '<div class="task"><div><div>' + esc(t.text) + '</div><div class="mute">added by ' + esc(t.addedBy) + ' · <span class="pts">' + t.points + ' pts</span></div></div>' +
+        '<div class="row"><button class="sm" data-d="' + esc(t.id) + '">Done ✓</button><button class="ghost sm" data-x="' + esc(t.id) + '" aria-label="Delete">✕</button></div></div>';
+    }).join('') : '<div class="mute">Nothing pending. Add the first task!</div>';
+    $('board').innerHTML = s.leaderboard.map(function (b, i) {
+      return '<div class="lb"><span>' + (i === 0 && b.pts > 0 ? '👑 ' : (i + 1) + '. ') + esc(b.name) + (b.name === s.me ? ' (you)' : '') + '</span><span class="pts">' + b.pts + ' pts</span></div>';
+    }).join('');
+    $('fh').textContent = 'Friends (' + s.friends.length + ')';
+    $('flist').innerHTML = s.friends.map(function (n) {
+      return '<div class="lb"><span>' + esc(n) + (n === s.me ? ' (you)' : '') + '</span>' +
+        (n === s.me ? '' : '<button class="ghost sm" data-rf="' + esc(n) + '">Remove</button>') + '</div>';
+    }).join('');
+    $('done').innerHTML = done.length ? done.map(function (t) {
+      return '<div class="task done"><div><div class="t">' + esc(t.text) + '</div><div class="mute">✓ ' + esc(t.doneBy) + ' · +' + t.points + ' pts</div></div>' +
+        (t.doneBy === s.me ? '<button class="ghost sm" data-u="' + esc(t.id) + '">Undo</button>' : '') + '</div>';
+    }).join('') : '<div class="mute">Nothing completed yet.</div>';
+  } catch (e) { if (e.message !== 'auth') setErr(e.message); }
+}
+
+async function act(fn) { try { setErr(''); await fn(); await load(); } catch (e) { if (e.message !== 'auth') setErr(e.message); } }
+function addTask() {
+  var v = $('nt').value.trim(); if (!v) return;
+  act(async function () { await api('/api/tasks', 'POST', { text: v, points: $('pt').value }); $('nt').value = ''; });
+}
+function addFriend() {
+  act(async function () { await api('/api/friends', 'POST', { name: $('fn').value, pin: $('fp').value }); $('fn').value = ''; $('fp').value = ''; });
+}
+document.addEventListener('click', function (e) {
+  var b = e.target.closest && e.target.closest('button'); if (!b) return;
+  var d = b.getAttribute('data-d'), u = b.getAttribute('data-u'), x = b.getAttribute('data-x'), r = b.getAttribute('data-rf');
+  if (d) act(function () { return api('/api/tasks/' + encodeURIComponent(d) + '/done', 'POST'); });
+  else if (u) act(function () { return api('/api/tasks/' + encodeURIComponent(u) + '/undo', 'POST'); });
+  else if (x) act(function () { return api('/api/tasks/' + encodeURIComponent(x), 'DELETE'); });
+  else if (r) act(function () { return api('/api/friends/' + encodeURIComponent(r), 'DELETE'); });
+});
+
+if (token) showApp(); else showLogin('');
+</script>
+</body>
+</html>
